@@ -1,4 +1,5 @@
 import React from 'react';
+import { Fact } from '../game/mathEngine';
 import { Home, RotateCcw, Star, Trophy } from 'lucide-react';
 import { TANK_ACCESSORIES, WorldTheme } from '../data/themes';
 
@@ -7,7 +8,9 @@ interface VictoryModalProps {
   starsEarned: number;
   totalStars: number;
   correctCount: number;
-  mistakesCount: number;
+  independent: number;
+  toReview: Fact[];
+  onPractice: () => void;
   bestMissionStreak: number;
   onPlayAgain: () => void;
   onGoHome: () => void;
@@ -18,7 +21,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   starsEarned,
   totalStars,
   correctCount,
-  mistakesCount,
+  independent,
+  toReview,
+  onPractice,
   bestMissionStreak,
   onPlayAgain,
   onGoHome,
@@ -28,7 +33,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
     (acc) => acc.requiredStars > previousStars && acc.requiredStars <= totalStars
   );
 
-  const starRating = mistakesCount === 0 ? 3 : mistakesCount <= 2 ? 2 : 1;
+  const starRating = independent === correctCount ? 3 : independent >= correctCount / 2 ? 2 : 1;
 
   return (
     <div className="modal-backdrop">
@@ -76,9 +81,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
           </div>
           <div style={{ background: '#dcfce7', borderRadius: 16, padding: 10 }}>
-            <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#166534' }}>Aciertos</div>
+            <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#166534' }}>Sin ayuda</div>
             <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.35rem', fontWeight: 700 }}>
-              {correctCount} 🎯
+              {independent}/{correctCount}
             </div>
           </div>
           <div style={{ background: '#ffedd5', borderRadius: 16, padding: 10 }}>
@@ -88,6 +93,16 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
           </div>
         </div>
+
+        {toReview.length > 0 && (
+          <section className="coach">
+            <strong>Lo resolviste con ayuda o en varios intentos</strong>
+            <p>{toReview.map(({ a, b }) => `${a} × ${b} = ${a*b}`).join(' · ')}</p>
+            <button autoFocus className="toy-btn play-cta" onClick={onPractice}>
+              Repasar {toReview.length === 1 ? 'este reto' : `estos ${toReview.length} retos`}
+            </button>
+          </section>
+        )}
 
         {newlyUnlocked.length > 0 && (
           <div

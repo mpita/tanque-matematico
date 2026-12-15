@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { getThemeById, TankAccessoryId, ThemeId, WorldTheme } from '../data/themes';
 
 export interface TargetChoiceData {
@@ -89,7 +90,10 @@ export class TankScene3D {
   private currentTurretYaw = 0;
   private cannonRecoil = 0;
   private tankHopTime = 0;
-  private tankCelebrateSpin = 0;
+  private eyes = new THREE.Group();
+  private preview = true;
+  private reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private previewStars = new THREE.Group();
   private cameraShake = 0;
   private hoveredIndex: number | null = null;
   private aimedIndex: number | null = null;
@@ -138,7 +142,7 @@ export class TankScene3D {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     container.appendChild(this.renderer.domElement);
 
@@ -153,6 +157,8 @@ export class TankScene3D {
 
     this.scene.add(this.envGroup);
     this.scene.add(this.tankGroup);
+    this.scene.add(this.previewStars);
+    this.buildStars();
     this.scene.add(this.targetsGroup);
     this.scene.add(this.aimDotsGroup);
     this.scene.add(this.effectsGroup);
@@ -166,16 +172,17 @@ export class TankScene3D {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
 
+    this.handleResize();
     this.clock.start();
     this.animate();
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x64748b, 1.05);
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xb7d2ef, 1.65);
     hemi.position.set(0, 20, 0);
     this.scene.add(hemi);
 
-    const dir = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    const dir = new THREE.DirectionalLight(0xfff7dc, 2.25);
     dir.position.set(8, 16, 10);
     dir.castShadow = true;
     dir.shadow.mapSize.width = 1024;
@@ -189,7 +196,7 @@ export class TankScene3D {
     dir.shadow.bias = -0.0005;
     this.scene.add(dir);
 
-    const rim = new THREE.DirectionalLight(0x93c5fd, 0.55);
+    const rim = new THREE.DirectionalLight(0xadf7ff, 1.65);
     rim.position.set(-9, 8, -10);
     this.scene.add(rim);
   }
@@ -309,6 +316,32 @@ export class TankScene3D {
     return texture;
   }
 
+  private buildStars(): void {
+    const star = new THREE.Shape();
+    for (let i = 0; i < 10; i++) {
+      const angle = i * Math.PI / 5;
+      const radius = i % 2 ? 0.17 : 0.33;
+      const x = radius * Math.sin(angle);
+      const y = radius * Math.cos(angle);
+      if (i === 0) star.moveTo(x, y);
+      else star.lineTo(x, y);
+    }
+    star.closePath();
+    const geometry = new THREE.ExtrudeGeometry(star, {
+      depth: 0.09, bevelThickness: 0.045, bevelSize: 0.038, bevelSegments: 3,
+    });
+    const gold = new THREE.MeshStandardMaterial({
+      color: 0xffca10, emissive: 0xff8900, emissiveIntensity: 0.36, roughness: 0.31,
+    });
+    [[-2.2, 1.9, 4.1], [2.4, 1.1, 4.4], [-1.6, 2.5, 3.5]].forEach(([x,y,z], i) => {
+      const mesh = new THREE.Mesh(geometry, gold);
+      mesh.position.set(x, y, z);
+      mesh.scale.setScalar(i === 2 ? 0.53 : 1);
+      mesh.rotation.z = i === 1 ? -0.3 : 0.28;
+      this.previewStars.add(mesh);
+    });
+  }
+
   private buildEnvironment(): void {
     this.clearGroup(this.envGroup);
     this.floatingDecor = [];
@@ -339,9 +372,36 @@ export class TankScene3D {
     pad.position.set(0, 0.12, 4.2);
     pad.receiveShadow = true;
     this.envGroup.add(pad);
+    const trim = new THREE.Mesh(
+      new THREE.TorusGeometry(2.42, 0.065, 8, 64),
+      new THREE.MeshStandardMaterial({ color: 0xffdb4d, emissive: 0xf6a508, emissiveIntensity: 0.36 })
+    );
+    trim.rotation.x = Math.PI / 2;
+    trim.position.set(0, 0.255, 4.2);
+    this.envGroup.add(trim);
 
     // Theme-specific scenic props around the arena
     if (this.theme.id === 'bloques') {
+      // Layer the horizon with soft, faceted hills and patches of wildflowers.
+      for (let i = 0; i < 13; i++) {
+        const hill = new THREE.Mesh(
+          new THREE.IcosahedronGeometry(1, 1),
+          new THREE.MeshStandardMaterial({ color: i % 2 ? 0x369c86 : 0x76bd52, flatShading: true })
+        );
+        hill.scale.set(6, 3 + (i*7)%5, 6);
+        hill.position.set((i - 6)*4, -0.8, -20 + (i % 3)*2);
+        this.envGroup.add(hill);
+      }
+      const petals = new THREE.InstancedMesh(
+        new THREE.DodecahedronGeometry(0.13), new THREE.MeshStandardMaterial(), 110
+      );
+      for (let i = 0; i < 110; i++) {
+        const x = (i % 2 ? -1 : 1) * (2.9 + (i * 3.19) % 8);
+        const z = 6 - (i * 5.02) % 13;
+        petals.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.11, z));
+        petals.setColorAt(i, new THREE.Color([0xffdb22, 0xff7974, 0xfffdee][i%3]));
+      }
+      this.envGroup.add(petals);
       // Voxel trees and clouds
       const treePositions = [
         [-9, 0, -9],
@@ -362,12 +422,16 @@ export class TankScene3D {
         tree.add(trunk);
 
         const leaves = new THREE.Mesh(
-          new THREE.BoxGeometry(2.6, 2.2, 2.6),
+          new RoundedBoxGeometry(2.6, 2.2, 2.6, 2, 0.2),
           new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0x16a34a : 0x22c55e, roughness: 0.85 })
         );
         leaves.position.y = 3.2;
         leaves.castShadow = true;
         tree.add(leaves);
+        const top = new THREE.Mesh(new RoundedBoxGeometry(1.75, 1.4, 1.75, 2, 0.18),
+          new THREE.MeshStandardMaterial({ color: 0x7ad839 }));
+        top.position.set(0.2, 4.45, 0);
+        tree.add(top);
 
         tree.position.set(x, y, z);
         this.envGroup.add(tree);
@@ -376,9 +440,12 @@ export class TankScene3D {
       // Pixel clouds
       for (let i = 0; i < 6; i++) {
         const cloud = new THREE.Mesh(
-          new THREE.BoxGeometry(3.8 + (i % 2) * 1.4, 0.8, 2.0),
+          new RoundedBoxGeometry(3.8 + (i % 2) * 1.4, 0.8, 2.0, 3, 0.4),
           new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 })
         );
+        const puff = new THREE.Mesh(new RoundedBoxGeometry(2.1, 1.45, 1.8, 3, 0.6), cloud.material);
+        puff.position.set(-0.2, 0.44, 0);
+        cloud.add(puff);
         const y = 7.5 + (i % 3) * 1.2;
         cloud.position.set(-14 + i * 5.6, y, -16 - (i % 2) * 4);
         this.envGroup.add(cloud);
@@ -628,11 +695,18 @@ export class TankScene3D {
 
     // Treads left & right
     [-1.25, 1.25].forEach((x) => {
-      const tread = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.78, 2.75), wheelMat);
+      const tread = new THREE.Mesh(new RoundedBoxGeometry(0.68, 0.83, 2.75, 4, 0.32), wheelMat);
       tread.position.set(x, 0.45, 0);
       tread.castShadow = true;
       tread.receiveShadow = true;
       this.tankGroup.add(tread);
+
+      const fender = new THREE.Mesh(new RoundedBoxGeometry(0.77, 0.23, 2.68, 2, 0.105), primaryMat);
+      fender.position.set(x, 0.97, 0);
+      this.tankGroup.add(fender);
+      const light = new THREE.Mesh(new RoundedBoxGeometry(0.4, 0.15, 0.12, 2, 0.05), accentMat);
+      light.position.set(x, 0.97, 1.34);
+      this.tankGroup.add(light);
 
       // Cute wheel hubs along each tread
       [-0.85, 0, 0.85].forEach((z) => {
@@ -640,11 +714,15 @@ export class TankScene3D {
         hub.rotation.z = Math.PI / 2;
         hub.position.set(x, 0.42, z);
         this.tankGroup.add(hub);
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.8, 16), wheelMat);
+        cap.rotation.z = Math.PI / 2;
+        cap.position.copy(hub.position);
+        this.tankGroup.add(cap);
       });
     });
 
     // Main chassis body
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.9, 2.5), primaryMat);
+    const hull = new THREE.Mesh(new RoundedBoxGeometry(2.26, 1.1, 2.56, 4, 0.29), primaryMat);
     hull.position.set(0, 0.88, 0);
     hull.castShadow = true;
     hull.receiveShadow = true;
@@ -656,24 +734,34 @@ export class TankScene3D {
     bumper.castShadow = true;
     this.tankGroup.add(bumper);
 
-    // Friendly cartoon eyes on the back/front of hull (facing slightly toward camera on rear & front)
-    const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 });
-    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 });
-    [-0.5, 0.5].forEach((x) => {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), eyeWhiteMat);
-      eye.position.set(x, 1.0, 1.24);
-      this.tankGroup.add(eye);
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), pupilMat);
-      pupil.position.set(x, 1.02, 1.38);
-      this.tankGroup.add(pupil);
-    });
+    // The pilot blinks as a single group, including the highlights.
+    this.eyes = new THREE.Group();
+    this.eyes.position.set(0, 1.02, 1.27);
+    this.tankGroup.add(this.eyes);
+    const white = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.23 });
+    const ink = new THREE.MeshStandardMaterial({ color: 0x071633, roughness: 0.28 });
+    for (const x of [-0.46, 0.46]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.26, 24, 16), white);
+      eye.scale.set(1, 1.09, 0.65);
+      eye.position.x = x;
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.15, 20, 16), ink);
+      pupil.position.set(x + 0.028, 0.025, 0.117);
+      pupil.scale.z = 0.58;
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 10), white);
+      shine.position.set(x + 0.08, 0.09, 0.195);
+      this.eyes.add(eye, pupil, shine);
+    }
+    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.036, 8, 24, Math.PI * 0.82), ink);
+    smile.rotation.z = Math.PI * 1.09;
+    smile.position.set(0, 0.89, 1.294);
+    this.tankGroup.add(smile);
 
     // Turret base
     this.turretGroup.position.set(0, 1.48, 0);
 
     const turretBody =
       this.theme.id === 'bloques'
-        ? new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.82, 1.56), primaryMat)
+        ? new THREE.Mesh(new RoundedBoxGeometry(1.66, 0.92, 1.56, 4, 0.22), primaryMat)
         : new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.92, 0.82, 18), primaryMat);
     turretBody.castShadow = true;
     this.turretGroup.add(turretBody);
@@ -899,7 +987,7 @@ export class TankScene3D {
 
     // Crisp high-contrast number
     ctx.fillStyle = disabled ? '#64748b' : theme.targetTextColor;
-    ctx.font = `900 ${text.length >= 3 ? '104px' : '124px'} "Fredoka", "Nunito", sans-serif`;
+    ctx.font = `700 ${text.length >= 3 ? '104px' : '124px'} "Fredoka", "Nunito", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, 128, 134);
@@ -932,6 +1020,14 @@ export class TankScene3D {
   }
 
   public setTargets(choices: TargetChoiceData[]): void {
+    if (this.isFiring) {
+      this.clearGroup(this.effectsGroup);
+      this.projectiles = [];
+      this.particles = [];
+      this.shockwaves = [];
+      this.isFiring = false;
+    }
+    this.desiredTurretYaw = this.currentTurretYaw = 0;
     this.clearGroup(this.targetsGroup);
     this.targetEntries = [];
     this.hoveredIndex = null;
@@ -940,6 +1036,8 @@ export class TankScene3D {
     this.hideAimDots();
 
     const count = choices.length;
+    this.preview = count === 0;
+    this.previewStars.visible = this.preview;
     const spreadX = count === 1 ? 0 : count === 3 ? 3.55 : 2.85;
 
     choices.forEach((choice, idx) => {
@@ -953,7 +1051,7 @@ export class TankScene3D {
       // Themed 3D target backing shape
       let backingGeo: THREE.BufferGeometry;
       if (this.theme.id === 'bloques' || this.theme.id === 'champinon') {
-        backingGeo = new THREE.BoxGeometry(1.9, 1.9, 1.35);
+        backingGeo = new RoundedBoxGeometry(1.96, 1.96, 1.35, 3, 0.18);
       } else if (this.theme.id === 'galaxia') {
         backingGeo = new THREE.OctahedronGeometry(1.22, 0);
       } else {
@@ -979,6 +1077,8 @@ export class TankScene3D {
       const badgeGeo = new THREE.PlaneGeometry(1.62, 1.62);
       const badgeMat = new THREE.MeshBasicMaterial({
         map: numTex,
+        fog: false,
+        toneMapped: false,
         transparent: true,
       });
       const badge = new THREE.Mesh(badgeGeo, badgeMat);
@@ -1025,6 +1125,7 @@ export class TankScene3D {
         destroyed: false,
       });
     });
+    this.handleResize();
   }
 
   public aimAtTarget(index: number | null): void {
@@ -1075,6 +1176,18 @@ export class TankScene3D {
       return;
     }
 
+    if (this.reduced.matches) {
+      if (isCorrect) {
+        entry.destroyed = true;
+        entry.group.visible = false;
+      }
+      else if (!entry.keepActiveOnMiss) {
+        entry.disabled = true;
+        this.dimTargetEntry(entry);
+      }
+      onComplete();
+      return;
+    }
     this.isFiring = true;
     this.aimAtTarget(index);
     // Snap turret a bit faster toward target before launch
@@ -1254,8 +1367,10 @@ export class TankScene3D {
   public triggerVictoryFireworks(): void {
     this.victoryMode = true;
     this.fireworkTimer = 0;
-    this.tankCelebrateSpin = 1.0;
-    this.spawnBurst(new THREE.Vector3(0, 5.2, -3.5), 44, 7.2, 1.25);
+    this.preview = false;
+    this.previewStars.visible = false;
+    this.handleResize();
+    if (!this.reduced.matches) this.spawnBurst(new THREE.Vector3(0, 5.2, -3.5), 44, 7.2, 1.25);
   }
 
   public stopVictoryFireworks(): void {
@@ -1277,7 +1392,7 @@ export class TankScene3D {
   }
 
   private raycastTargets(): number | null {
-    if (this.targetEntries.length === 0) return null;
+    if (this.targetEntries.length < 2) return null;
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const hitables: THREE.Object3D[] = [];
     this.targetEntries.forEach((entry) => {
@@ -1286,8 +1401,7 @@ export class TankScene3D {
       }
     });
     const hits = this.raycaster.intersectObjects(hitables, true);
-    if (hits.length === 0) return null;
-    const idx = hits[0].object.userData?.targetIndex;
+    const idx = hits.find(hit => hit.object.userData.targetIndex !== undefined)?.object.userData.targetIndex;
     return typeof idx === 'number' ? idx : null;
   }
 
@@ -1325,18 +1439,44 @@ export class TankScene3D {
   private handleResize(): void {
     const width = Math.max(this.container.clientWidth, 320);
     const height = Math.max(this.container.clientHeight, 240);
-    this.camera.aspect = width / height;
-    // Pull camera back slightly on narrow portrait screens so all 4 targets fit comfortably
-    const aspectScale = width / height < 1.15 ? 1.32 : 1.0;
-    this.baseCameraPos.set(0, 6.2 * aspectScale, 11.4 * aspectScale);
+    const aspect = width / height;
+    const wide = width > 860;
+    if (this.preview) {
+      const d = Math.max(6.6, (wide ? 13 : 7.6) / aspect);
+      this.baseCameraPos.set(0, 1.3 + d * 0.29, 4.2 + d);
+      this.camera.setViewOffset(width, height, wide ? width * 0.22 : 0, -height * 0.065, width, height);
+    } else {
+      const distance = Math.max(16, 14.8 / aspect - 3.4);
+      this.baseCameraPos.set(0, 6.7, distance);
+      this.camera.clearViewOffset();
+      this.camera.aspect = aspect;
+      if (this.targetEntries.length === 1 && aspect >= 0.8 && height > 500) {
+        this.camera.setViewOffset(width, height, 0, height * 0.045, width, height);
+      }
+    }
+    this.camera.position.copy(this.baseCameraPos);
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
+    const density = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(2800000 / (width * height)));
+    if (this.renderer.getPixelRatio() !== density) this.renderer.setPixelRatio(density);
+    const canvas = this.renderer.domElement;
+    if (canvas.clientWidth !== width || canvas.clientHeight !== height) this.renderer.setSize(width, height);
   }
 
   private animate = (): void => {
     this.rafId = requestAnimationFrame(this.animate);
     const dt = Math.min(this.clock.getDelta(), 0.05);
-    const elapsed = this.clock.elapsedTime;
+    const calm = this.reduced.matches;
+    const elapsed = calm ? 0 : this.clock.elapsedTime;
+    if (calm) {
+      this.cameraShake = this.tankHopTime = this.cannonRecoil = 0;
+      this.pointerParallax.set(0, 0);
+    }
+    this.eyes.scale.y = 1 - 0.95 * Math.max(0, 1 - Math.abs(elapsed % 4 - 3.7) * 11);
+    this.tankGroup.rotation.y = this.preview ? -0.52 + Math.sin(elapsed * 0.72) * 0.11 : 0;
+    this.previewStars.position.y = Math.sin(elapsed * 2.4) * 0.11;
+    this.previewStars.children.forEach((star, i) => {
+      star.rotation.y = Math.sin(elapsed * 1.8 + i) * 0.64;
+    });
 
     // Smooth camera parallax + impact shake
     let shakeX = 0;
@@ -1358,12 +1498,13 @@ export class TankScene3D {
       0.08
     );
     this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, this.baseCameraPos.z, 0.08);
-    this.camera.lookAt(0, 2.0, -2.2);
+    if (this.preview) this.camera.lookAt(0, 1.27, 4.2);
+    else this.camera.lookAt(0, 1.22, -1.5);
 
     // Floating background decor
     this.floatingDecor.forEach((item) => {
       item.obj.position.y = item.baseY + Math.sin(elapsed * item.speed + item.phase) * 0.35;
-      if (item.spin) {
+      if (!calm && item.spin) {
         item.obj.rotation.y += dt * item.spin;
       }
     });
@@ -1379,7 +1520,9 @@ export class TankScene3D {
       this.tankGroup.rotation.z = THREE.MathUtils.lerp(this.tankGroup.rotation.z, 0, 0.12);
     }
 
-    if (this.victoryMode) {
+    if (this.preview) {
+      this.turretGroup.rotation.y = -0.91 + Math.sin(elapsed * 1.15) * 0.16;
+    } else if (this.victoryMode && !calm) {
       this.turretGroup.rotation.y += dt * 2.6;
       this.fireworkTimer -= dt;
       if (this.fireworkTimer <= 0) {
@@ -1394,10 +1537,6 @@ export class TankScene3D {
       this.turretGroup.rotation.y = this.currentTurretYaw;
     }
 
-    if (this.tankCelebrateSpin > 0) {
-      this.tankCelebrateSpin = Math.max(0, this.tankCelebrateSpin - dt);
-    }
-
     if (this.cannonRecoil > 0) {
       this.cannonRecoil = Math.max(0, this.cannonRecoil - dt * 5.2);
       this.cannonGroup.position.z = -0.75 + this.cannonRecoil * 0.45;
@@ -1406,7 +1545,7 @@ export class TankScene3D {
     }
 
     // Accessory gentle rotation
-    if (this.accessory === 'star' || this.accessory === 'halo') {
+    if (!calm && (this.accessory === 'star' || this.accessory === 'halo')) {
       this.accessoryGroup.rotation.y += dt * 1.6;
     }
 
@@ -1414,7 +1553,8 @@ export class TankScene3D {
     this.targetEntries.forEach((entry, idx) => {
       if (entry.destroyed) return;
       // Pop-in spring
-      entry.popScale = THREE.MathUtils.lerp(entry.popScale, 1, Math.min(1, dt * 9));
+      entry.popScale = calm ? 1 : Math.min(1, entry.popScale + dt * 2.6);
+      const spring = 1 + (entry.popScale - 1) ** 2 * (2.7 * entry.popScale - 1);
       const isAimed = this.aimedIndex === idx && !entry.disabled;
       const hoverBoost = isAimed ? 1.13 : 1.0;
 
@@ -1432,8 +1572,8 @@ export class TankScene3D {
 
       // Face gently toward camera
       entry.group.rotation.y = Math.sin(elapsed * 1.1 + idx) * 0.08;
-      const targetScale = entry.popScale * hoverBoost;
-      entry.group.scale.setScalar(THREE.MathUtils.lerp(entry.group.scale.x, targetScale, 0.18));
+      const targetScale = spring * hoverBoost;
+      entry.group.scale.setScalar(calm ? 1 : THREE.MathUtils.lerp(entry.group.scale.x, targetScale, 1 - Math.exp(-dt * 24)));
 
       // Glowing aim ring
       const ringMat = entry.ringMesh.material as THREE.MeshBasicMaterial;
@@ -1519,6 +1659,8 @@ export class TankScene3D {
     this.clearGroup(this.targetsGroup);
     this.clearGroup(this.effectsGroup);
     this.clearGroup(this.aimDotsGroup);
+    this.clearGroup(this.previewStars);
+    this.scene.traverse(obj => { if (obj instanceof THREE.Light) obj.dispose(); });
 
     this.particleGeos.box.dispose();
     this.particleGeos.sphere.dispose();
