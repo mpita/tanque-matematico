@@ -1,4 +1,4 @@
-import { getFactMasteryLevel, PlayerProgress } from './storage';
+import { getFactMasteryLevel, type PlayerProgress } from './storage.ts';
 
 export type DifficultyId = 'explorador' | 'aventurero' | 'maestro';
 export type InputMode = 'targets' | 'keyboard';
@@ -20,7 +20,7 @@ export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
     id: 'explorador',
     name: 'Explorador',
     ageLabel: '7 – 8 años',
-    description: '3 objetivos grandes, sin reloj y ayuda visual rápida.',
+    description: 'Pista al primer fallo. Juega a tu ritmo.',
     choiceCount: 3,
     defaultTables: [1, 2, 3, 4, 5, 10],
     autoHintAfterMisses: 1,
@@ -31,7 +31,7 @@ export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
     id: 'aventurero',
     name: 'Aventurero',
     ageLabel: '8 – 9 años',
-    description: '4 objetivos en 3D y práctica inteligente de errores.',
+    description: 'Pista al segundo fallo. Practica las tablas mezcladas.',
     choiceCount: 4,
     defaultTables: [2, 3, 4, 5, 6, 7, 8, 9],
     autoHintAfterMisses: 2,
@@ -42,7 +42,7 @@ export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
     id: 'maestro',
     name: 'Maestro',
     ageLabel: '9 – 10 años',
-    description: 'Retos rápidos, rachas turbo y modo teclado opcional.',
+    description: 'Más retos. Prueba a escribir el resultado sin opciones.',
     choiceCount: 4,
     defaultTables: [3, 4, 5, 6, 7, 8, 9, 10],
     autoHintAfterMisses: 2,
@@ -60,9 +60,9 @@ export interface MathQuestion {
   isReview: boolean;
 }
 
-export interface SpacedReviewItem {
-  a: number;
-  b: number;
+export type Fact = Pick<MathQuestion, 'a' | 'b'>;
+
+export interface SpacedReviewItem extends Fact {
   dueIn: number;
 }
 
@@ -126,7 +126,7 @@ export function pickNextQuestion(
   progress: PlayerProgress,
   reviewQueue: SpacedReviewItem[],
   lastQuestion?: MathQuestion | null,
-  maxFactor = 10
+  seen: Fact[] = []
 ): { question: MathQuestion; nextReviewQueue: SpacedReviewItem[] } {
   const config = DIFFICULTY_CONFIGS[difficulty];
   const tables = selectedTables.length > 0 ? selectedTables : config.defaultTables;
@@ -158,7 +158,9 @@ export function pickNextQuestion(
   // Build weighted candidate pool favoring less-mastered facts
   const weightedPool: Array<{ a: number; b: number; weight: number }> = [];
   for (const table of tables) {
-    for (let factor = 1; factor <= maxFactor; factor++) {
+    for (let factor = 1; factor <= 10; factor++) {
+      // Repasos pendientes solo cuando les toque, incluso si hay pocas tablas.
+      if (decremented.some(item => item.a === table && item.b === factor)) continue;
       // Avoid immediate exact repeat
       if (lastQuestion && lastQuestion.a === table && lastQuestion.b === factor) {
         continue;
@@ -170,11 +172,13 @@ export function pickNextQuestion(
     }
   }
 
-  const totalWeight = weightedPool.reduce((acc, item) => acc + item.weight, 0);
+  const fresh = weightedPool.filter(({ a, b }) => !seen.some(q => q.a === a && q.b === b));
+  const pool = fresh.length ? fresh : weightedPool;
+  const totalWeight = pool.reduce((acc, item) => acc + item.weight, 0);
   let roll = Math.random() * totalWeight;
-  let picked = weightedPool[0] ?? { a: tables[0], b: 2, weight: 1 };
+  let picked = pool[0] ?? { a: tables[0], b: 2, weight: 1 };
 
-  for (const candidate of weightedPool) {
+  for (const candidate of pool) {
     roll -= candidate.weight;
     if (roll <= 0) {
       picked = candidate;
@@ -182,12 +186,8 @@ export function pickNextQuestion(
     }
   }
 
-  // Occasionally swap a & b in Aventurero/Maestro to reinforce commutative property (when multiple tables selected)
-  let a = picked.a;
-  let b = picked.b;
-  if (tables.length > 1 && difficulty !== 'explorador' && Math.random() < 0.35) {
-    [a, b] = [b, a];
-  }
+  // El primer factor identifica la fila que se registra en el mapa.
+  const { a, b } = picked;
 
   return {
     question: {
@@ -205,15 +205,18 @@ export function pickNextQuestion(
 export interface PedagogicalHint {
   repeatedAddition: string;
   strategyTip: string;
-  commutativeText: string;
   groupsCount: number;
   itemsPerGroup: number;
 }
 
+export function sumRows(rows: number, size: number): string {
+  return Array(rows).fill(size).join(' + ');
+}
+
 export function buildPedagogicalHint(a: number, b: number): PedagogicalHint {
-  const groupsCount = Math.min(a, b);
-  const itemsPerGroup = Math.max(a, b);
-  const repeatedAddition = Array.from({ length: groupsCount }, () => itemsPerGroup).join(' + ');
+  const groupsCount = a;
+  const itemsPerGroup = b;
+  const repeatedAddition = sumRows(groupsCount, itemsPerGroup);
 
   let strategyTip = `Puedes sumar ${itemsPerGroup} exactamente ${groupsCount} veces, o contar los bloques por filas.`;
 
@@ -241,14 +244,22 @@ export function buildPedagogicalHint(a: number, b: number): PedagogicalHint {
   } else if (groupsCount > 5) {
     const splitA = 5;
     const splitB = groupsCount - 5;
-    strategyTip = `¡Divide y vencerás! Haz (${splitA} × ${itemsPerGroup} = ${splitA * itemsPerGroup}) + (${splitB} × ${itemsPerGroup} = ${splitB * itemsPerGroup}).`;
+    strategyTip = `Separa las filas. Las primeras ${splitA} suman ${splitA * itemsPerGroup} y las otras ${splitB} suman ${splitB * itemsPerGroup}. Ahora júntalas.`;
   }
 
   return {
     repeatedAddition,
     strategyTip,
-    commutativeText: a === b ? `${a} × ${b}` : `Recuerda: ${a} × ${b} da lo mismo que ${b} × ${a}`,
     groupsCount,
     itemsPerGroup,
   };
+}
+
+export function explainMistake({ a, b }: Fact, guess: number): string {
+  if (guess === a + b) return `Has sumado ${a} + ${b}. Busca ${a} ${a === 1 ? 'grupo' : 'grupos'} de ${b}.`;
+  if (guess === (a - 1) * b) return `¡Falta una fila! Suma ${b} a ${guess}.`;
+  if (guess === (a + 1) * b) return `Te sobra una fila. Resta ${b} a ${guess}.`;
+  if (guess === a * (b - 1)) return `Añade uno en cada fila. Prueba ${guess} + ${a}.`;
+  if (guess === a * (b + 1)) return `Quita uno de cada fila. Prueba ${guess} − ${a}.`;
+  return `${guess} es ${guess < a * b ? 'menor' : 'mayor'} que el resultado. Cuenta de ${b} en ${b}.`;
 }

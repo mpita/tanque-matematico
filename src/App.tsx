@@ -4,6 +4,8 @@ import {
   DIFFICULTY_CONFIGS,
   DifficultyId,
   InputMode,
+  explainMistake,
+  Fact,
   MathQuestion,
   pickNextQuestion,
   SpacedReviewItem,
@@ -43,7 +45,14 @@ export const App: React.FC = () => {
   const [reviewQueue, setReviewQueue] = useState<SpacedReviewItem[]>([]);
   const [missionIndex, setMissionIndex] = useState(0);
   const [missionStarsEarned, setMissionStarsEarned] = useState(0);
-  const [missionMistakes, setMissionMistakes] = useState(0);
+  const [practice, setPractice] = useState<Fact[]>([]);
+  const [toReview, setToReview] = useState<Fact[]>([]);
+  const [independent, setIndependent] = useState(0);
+  const seen = useRef<Fact[]>([]);
+  const usedHint = useRef(false);
+  const nextTimer = useRef<number | undefined>(undefined);
+  const [voiceNotice, setVoiceNotice] = useState(false);
+  const [flat, setFlat] = useState(false);
   const [streak, setStreak] = useState(0);
   const [bestMissionStreak, setBestMissionStreak] = useState(0);
   const [missesOnCurrent, setMissesOnCurrent] = useState(0);
@@ -69,80 +78,113 @@ export const App: React.FC = () => {
   const activeTheme = getThemeById(selectedTheme);
   const diffConfig = DIFFICULTY_CONFIGS[difficulty];
 
+  useEffect(() => {
+    if (!voiceNotice) return;
+    const timeout = window.setTimeout(() => setVoiceNotice(false), 4500);
+    return () => window.clearTimeout(timeout);
+  }, [voiceNotice]);
+
+  const total = practice.length || diffConfig.questionsPerMission;
+
+  useEffect(() => { saveProgress(progress); }, [progress]);
+  useEffect(() => {
+    if (!showHintModal && !showMasteryModal) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowHintModal(false);
+        setShowMasteryModal(false);
+      }
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [showHintModal, showMasteryModal]);
+
   // Mount Three.js scene once
   useEffect(() => {
     if (!canvasHostRef.current) return;
-    const tankScene = new TankScene3D(
-      canvasHostRef.current,
-      selectedTheme,
-      progress.selectedAccessory,
-      {
-        onTargetHover: (idx) => {
-          if (screenRef.current === 'playing') {
-            setAimedIndex(idx);
-            if (idx !== null) soundManager.playAimTick();
-          }
-        },
-        onTargetClick: (idx) => {
-          if (screenRef.current === 'playing') {
-            handleFireChoiceRef.current(idx);
-          }
-        },
-      }
-    );
+    if (flat) return;
+    const host = canvasHostRef.current;
+    const fallback = () => {
+      setFlat(true);
+      if (nextTimer.current === undefined) setIsBusy(false);
+    };
+    let tankScene: TankScene3D;
+    try {
+      tankScene = new TankScene3D(
+        host,
+        selectedTheme,
+        progress.selectedAccessory,
+        {
+          onTargetHover: (idx) => {
+            if (screenRef.current === 'playing') {
+              setAimedIndex(idx);
+              if (idx !== null) soundManager.playAimTick();
+            }
+          },
+          onTargetClick: (idx) => {
+            if (screenRef.current === 'playing') {
+              handleFireChoiceRef.current(idx);
+            }
+          },
+        }
+      );
+    } catch (error) {
+      console.warn('Modo sin 3D', error);
+      host.replaceChildren();
+      fallback();
+      return;
+    }
+    host.addEventListener('webglcontextlost', fallback, true);
     sceneRef.current = tankScene;
 
     return () => {
+      host.removeEventListener('webglcontextlost', fallback, true);
       tankScene.dispose();
       sceneRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [flat]);
+
+  useEffect(() => () => window.clearTimeout(nextTimer.current), []);
 
   // Sync theme changes to 3D scene & storage
   const handleSelectTheme = useCallback((id: ThemeId) => {
     soundManager.playClick();
     setSelectedTheme(id);
     sceneRef.current?.setTheme(id);
-    setProgress((prev) => {
-      const next = { ...prev, selectedTheme: id };
-      saveProgress(next);
-      return next;
-    });
+    setProgress(prev => ({ ...prev, selectedTheme: id }));
   }, []);
 
   const handleSelectAccessory = useCallback((acc: TankAccessoryId) => {
     soundManager.playClick();
     sceneRef.current?.setAccessory(acc);
-    setProgress((prev) => {
-      const next = { ...prev, selectedAccessory: acc };
-      saveProgress(next);
-      return next;
-    });
+    setProgress(prev => ({ ...prev, selectedAccessory: acc }));
   }, []);
 
   const handleToggleSound = useCallback(() => {
-    setProgress((prev) => {
-      const nextEnabled = !prev.soundEnabled;
-      soundManager.enabled = nextEnabled;
-      if (nextEnabled) soundManager.playClick();
-      const next = { ...prev, soundEnabled: nextEnabled };
-      saveProgress(next);
-      return next;
-    });
-  }, []);
+    soundManager.enabled = !progress.soundEnabled;
+    soundManager.playClick();
+    setProgress(prev => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+  }, [progress.soundEnabled]);
 
   const handleToggleVoice = useCallback(() => {
     soundManager.playClick();
-    setProgress((prev) => {
-      const nextVoice = !prev.voiceEnabled;
-      soundManager.voiceEnabled = nextVoice;
-      if (nextVoice) soundManager.speak('¡Voz activada! Vamos a multiplicar.');
-      const next = { ...prev, voiceEnabled: nextVoice };
-      saveProgress(next);
-      return next;
-    });
-  }, []);
+    const enabled = !progress.voiceEnabled;
+    if (enabled && !soundManager.localVoice()) {
+      setVoiceNotice(true);
+      return;
+    }
+    setVoiceNotice(false);
+    soundManager.voiceEnabled = enabled;
+    if (enabled) {
+      soundManager.speak(screen === 'playing' && question
+        ? `¿Cuánto es ${question.a} por ${question.b}?`
+        : '¡Voz activada! Vamos a multiplicar.');
+    } else {
+      window.speechSynthesis?.cancel();
+    }
+    setProgress(prev => ({ ...prev, voiceEnabled: enabled }));
+  }, [progress.voiceEnabled, question, screen]);
 
   const handleToggleTable = useCallback((table: number) => {
     soundManager.playClick();
@@ -168,6 +210,8 @@ export const App: React.FC = () => {
 
   const syncQuestionToScene = useCallback(
     (q: MathQuestion, mode: InputMode) => {
+      usedHint.current = false;
+      seen.current.push({ a: q.a, b: q.b });
       if (mode === 'targets') {
         sceneRef.current?.setTargets(q.choices.map((val) => ({ value: val })));
       } else {
@@ -180,8 +224,11 @@ export const App: React.FC = () => {
   );
 
   const startMission = useCallback(
-    (overrideTables?: number[]) => {
+    (overrideTables?: number[], review: Fact[] = []) => {
       soundManager.playClick();
+      seen.current = [];
+      setPractice(review);
+      setToReview([]);
       const tablesToUse = overrideTables ?? selectedTables;
       if (overrideTables) {
         setSelectedTables(overrideTables);
@@ -192,7 +239,7 @@ export const App: React.FC = () => {
         tablesToUse,
         difficulty,
         progress,
-        [],
+        review.map(fact => ({ ...fact, dueIn: 0 })),
         null
       );
 
@@ -200,7 +247,7 @@ export const App: React.FC = () => {
       setReviewQueue(nextReviewQueue);
       setMissionIndex(0);
       setMissionStarsEarned(0);
-      setMissionMistakes(0);
+      setIndependent(0);
       setStreak(0);
       setBestMissionStreak(0);
       setMissesOnCurrent(0);
@@ -225,8 +272,7 @@ export const App: React.FC = () => {
       updatedProgress: PlayerProgress,
       currentQueue: SpacedReviewItem[]
     ) => {
-      const totalNeeded = DIFFICULTY_CONFIGS[difficulty].questionsPerMission;
-      if (nextCompletedCount >= totalNeeded) {
+      if (nextCompletedCount >= total) {
         // Mission Complete!
         soundManager.playVictoryFanfare();
         soundManager.speak('¡Misión completada! ¡Eres un campeón de las multiplicaciones!');
@@ -237,7 +283,6 @@ export const App: React.FC = () => {
           ...updatedProgress,
           missionsCompleted: updatedProgress.missionsCompleted + 1,
         };
-        saveProgress(finalProg);
         setProgress(finalProg);
         setScreen('victory');
         setIsBusy(false);
@@ -249,7 +294,8 @@ export const App: React.FC = () => {
         difficulty,
         updatedProgress,
         currentQueue,
-        currentQ
+        currentQ,
+        seen.current
       );
 
       setQuestion(nextQ);
@@ -262,20 +308,22 @@ export const App: React.FC = () => {
       setIsBusy(false);
       syncQuestionToScene(nextQ, inputMode);
     },
-    [difficulty, selectedTables, inputMode, syncQuestionToScene]
+    [difficulty, total, selectedTables, inputMode, syncQuestionToScene]
   );
 
   const resolveShot = useCallback(
     (targetIdx: number, isCorrect: boolean) => {
-      if (!question || isBusy) return;
+      if (!question || isBusy || showHintModal) return;
       setIsBusy(true);
       soundManager.playCannonFire();
 
       const responseMs = Date.now() - questionStartTimeRef.current;
 
-      sceneRef.current?.fireAtTarget(targetIdx, isCorrect, () => {
+      const assisted = usedHint.current || missesOnCurrent > 0;
+      const onImpact = () => {
         if (isCorrect) {
-          const nextStreak = streak + 1;
+          if (!assisted) setIndependent(n => n + 1);
+          const nextStreak = assisted ? 0 : streak + 1;
           const bonus = nextStreak >= 3 ? 1 : 0;
           const earned = diffConfig.starsPerCorrect + bonus;
           const nextCompleted = missionIndex + 1;
@@ -286,7 +334,7 @@ export const App: React.FC = () => {
             type: 'success',
             text: `${cheer} ${question.a} × ${question.b} = ${question.answer} (+${earned} ⭐)`,
           });
-          soundManager.speak(cheer);
+          soundManager.speak(`${question.a} por ${question.b}, ${question.answer}`);
 
           setStreak(nextStreak);
           setBestMissionStreak((b) => Math.max(b, nextStreak));
@@ -299,23 +347,30 @@ export const App: React.FC = () => {
             question.b,
             true,
             responseMs,
-            nextStreak
+            nextStreak,
+            assisted
           );
           const updatedProg: PlayerProgress = {
             ...recorded,
             totalStars: recorded.totalStars + earned,
           };
-          saveProgress(updatedProg);
           setProgress(updatedProg);
 
-          window.setTimeout(() => {
-            advanceAfterCorrect(question, nextCompleted, updatedProg, reviewQueue);
-          }, 950);
+          let queue = reviewQueue;
+          if (assisted) {
+            const { a, b } = question;
+            setToReview(prev => prev.some(q => q.a === a && q.b === b) ? prev : [...prev, { a, b }]);
+            if (!practice.length) queue = [...queue, { a, b, dueIn: 3 }];
+          }
+          nextTimer.current = window.setTimeout(() => {
+            nextTimer.current = undefined;
+            advanceAfterCorrect(question, nextCompleted, updatedProg, queue);
+          }, progress.voiceEnabled ? 2600 : 1400);
         } else {
           soundManager.playWrongBounce();
           const nextMisses = missesOnCurrent + 1;
           setMissesOnCurrent(nextMisses);
-          setMissionMistakes((m) => m + 1);
+
           setStreak(0);
           setTypedAnswer('');
 
@@ -323,33 +378,28 @@ export const App: React.FC = () => {
             setDisabledIndices((prev) => (prev.includes(targetIdx) ? prev : [...prev, targetIdx]));
           }
 
-          // Schedule this fact for spaced repetition 2 questions later!
-          setReviewQueue((prev) => {
-            const alreadyQueued = prev.some((i) => i.a === question.a && i.b === question.b);
-            if (alreadyQueued) return prev;
-            return [...prev, { a: question.a, b: question.b, dueIn: 2 }];
-          });
-
           const recorded = recordFactAttempt(progress, question.a, question.b, false, responseMs, 0);
           setProgress(recorded);
 
           setFeedback({
             type: 'retry',
-            text: '¡Boing! Casi lo logras, inténtalo otra vez o mira la Pista Visual 💡',
+            text: explainMistake(question, inputMode === 'targets' ? question.choices[targetIdx] : Number(typedAnswer)),
           });
 
           setIsBusy(false);
 
-          // Automatically open helpful Visual Array Hint if needed for this age level
           if (nextMisses >= diffConfig.autoHintAfterMisses) {
-            window.setTimeout(() => {
-              setShowHintModal(true);
-            }, 350);
+            usedHint.current = true;
+            setShowHintModal(true);
           }
         }
-      });
+      };
+      if (sceneRef.current) sceneRef.current.fireAtTarget(targetIdx, isCorrect, onImpact);
+      else onImpact();
     },
     [
+      showHintModal,
+      typedAnswer,
       question,
       isBusy,
       streak,
@@ -358,6 +408,7 @@ export const App: React.FC = () => {
       activeTheme.cheers,
       progress,
       reviewQueue,
+      practice,
       missesOnCurrent,
       inputMode,
       advanceAfterCorrect,
@@ -366,13 +417,13 @@ export const App: React.FC = () => {
 
   const handleFireChoice = useCallback(
     (idx: number) => {
-      if (!question || isBusy) return;
+      if (!question || isBusy || showHintModal) return;
       if (inputMode === 'keyboard') return;
       if (disabledIndices.includes(idx)) return;
       const chosenValue = question.choices[idx];
       resolveShot(idx, chosenValue === question.answer);
     },
-    [question, isBusy, inputMode, disabledIndices, resolveShot]
+    [question, isBusy, showHintModal, inputMode, disabledIndices, resolveShot]
   );
 
   handleFireChoiceRef.current = handleFireChoice;
@@ -384,6 +435,9 @@ export const App: React.FC = () => {
   }, [question, isBusy, typedAnswer, resolveShot]);
 
   const handleGoHome = useCallback(() => {
+    window.clearTimeout(nextTimer.current);
+    nextTimer.current = undefined;
+    window.speechSynthesis?.cancel();
     soundManager.playClick();
     sceneRef.current?.stopVictoryFireworks();
     sceneRef.current?.setTargets([]);
@@ -395,7 +449,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="app-shell"
+      className={`app-shell ${screen} ${flat ? "flat" : ""}`}
       style={{
         background: `linear-gradient(180deg, ${activeTheme.skyTop} 0%, ${activeTheme.skyBottom} 100%)`,
       }}
@@ -404,7 +458,7 @@ export const App: React.FC = () => {
       <div ref={canvasHostRef} className="canvas-layer" />
 
       {/* Interactive Overlay UI */}
-      <div className="ui-layer">
+      <div className="ui-layer" inert={showHintModal || showMasteryModal}>
         {screen === 'home' && (
           <HomeScreen
             progress={progress}
@@ -437,7 +491,9 @@ export const App: React.FC = () => {
             question={question}
             inputMode={inputMode}
             missionIndex={missionIndex}
-            missionTotal={diffConfig.questionsPerMission}
+            missionTotal={total}
+            flat={flat}
+            guided={difficulty === 'explorador'}
             stars={progress.totalStars}
             streak={streak}
             aimedIndex={aimedIndex}
@@ -446,13 +502,14 @@ export const App: React.FC = () => {
             feedback={feedback}
             soundEnabled={progress.soundEnabled}
             voiceEnabled={progress.voiceEnabled}
-            isBusy={isBusy}
+            isBusy={isBusy || showHintModal}
             onGoHome={handleGoHome}
             onSelectTheme={handleSelectTheme}
             onToggleSound={handleToggleSound}
             onToggleVoice={handleToggleVoice}
             onOpenHint={() => {
               soundManager.playClick();
+              usedHint.current = true;
               setShowHintModal(true);
             }}
             onHoverChoice={(idx) => {
@@ -474,12 +531,14 @@ export const App: React.FC = () => {
         )}
       </div>
 
+      {voiceNotice && <div role="status" className="voice-notice">Para oír las preguntas necesitas una voz en español instalada en este dispositivo.</div>}
+
       {/* Pedagogical Visual Array Hint Modal */}
       {showHintModal && question && (
         <VisualHintModal
           a={question.a}
           b={question.b}
-          accentColor={activeTheme.accentHex}
+          feedback={feedback?.type === 'retry' ? feedback.text : undefined}
           onClose={() => {
             soundManager.playClick();
             setShowHintModal(false);
@@ -507,10 +566,12 @@ export const App: React.FC = () => {
           theme={activeTheme}
           starsEarned={missionStarsEarned}
           totalStars={progress.totalStars}
-          correctCount={diffConfig.questionsPerMission}
-          mistakesCount={missionMistakes}
+          correctCount={total}
+          independent={independent}
+          toReview={toReview}
+          onPractice={() => startMission(undefined, toReview)}
           bestMissionStreak={bestMissionStreak}
-          onPlayAgain={() => startMission()}
+          onPlayAgain={() => startMission(undefined, practice)}
           onGoHome={handleGoHome}
         />
       )}

@@ -14,6 +14,8 @@ import { InputMode, MathQuestion } from '../game/mathEngine';
 
 interface GameHUDProps {
   theme: WorldTheme;
+  flat: boolean;
+  guided: boolean;
   question: MathQuestion;
   inputMode: InputMode;
   missionIndex: number;
@@ -41,6 +43,8 @@ interface GameHUDProps {
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   theme,
+  flat,
+  guided,
   question,
   inputMode,
   missionIndex,
@@ -70,7 +74,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   // Keyboard shortcuts for snappy desktop play
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isBusy) return;
+      if (isBusy || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       if (inputMode === 'targets') {
         if (['1', '2', '3', '4'].includes(e.key)) {
           const idx = Number(e.key) - 1;
@@ -80,10 +84,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         }
       } else {
         if (/^[0-9]$/.test(e.key)) {
+          if (e.target instanceof HTMLButtonElement) e.target.blur();
           onTypedDigit(e.key);
         } else if (e.key === 'Backspace') {
           onTypedBackspace();
         } else if (e.key === 'Enter') {
+          if (e.target instanceof HTMLButtonElement) return;
+          e.preventDefault();
           onSubmitTyped();
         }
       }
@@ -102,7 +109,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   ]);
 
   return (
-    <div className="hud-wrapper">
+    <div className={`hud-wrapper ${inputMode}`}>
       {/* Top HUD Bar */}
       <div>
         <div className="hud-top">
@@ -110,7 +117,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button className="icon-btn" onClick={onGoHome} title="Volver al inicio" aria-label="Inicio">
               <Home size={20} />
             </button>
-            <div className="progress-pill">
+            <div className="progress-pill" aria-label={`${missionIndex} de ${missionTotal} retos`}>
               <span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: '0.92rem' }}>
                 {theme.emoji} {missionIndex}/{missionTotal}
               </span>
@@ -135,7 +142,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <div className="hud-group pointer-auto">
             {/* Quick theme switcher pills */}
-            <div
+            <div className="quick-themes"
               style={{
                 display: 'flex',
                 gap: 4,
@@ -148,6 +155,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {WORLD_THEMES.map((t) => (
                 <button
                   key={t.id}
+                  disabled={isBusy}
                   onClick={() => onSelectTheme(t.id)}
                   title={`Cambiar a ${t.name}`}
                   style={{
@@ -176,27 +184,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 color: '#854d0e',
                 fontSize: '0.92rem',
               }}
+              disabled={isBusy}
               onClick={onOpenHint}
             >
-              <Lightbulb size={18} /> Pista Visual
+              <Lightbulb size={18} /> Pista
             </button>
 
             <button
               className="icon-btn"
+              disabled={isBusy}
               onClick={onToggleSound}
               title={soundEnabled ? 'Silenciar sonidos' : 'Activar sonidos'}
+              aria-pressed={soundEnabled}
               aria-label="Sonido"
             >
               {soundEnabled ? <Volume2 size={20} /> : <VolumeX size={20} />}
             </button>
             <button
               className="icon-btn"
+              disabled={isBusy}
               onClick={onToggleVoice}
               style={{
                 background: voiceEnabled ? '#dbeafe' : 'rgba(255,255,255,0.92)',
                 borderColor: voiceEnabled ? '#3b82f6' : '#ffffff',
               }}
               title={voiceEnabled ? 'Desactivar voz' : 'Activar voz en español'}
+              aria-pressed={voiceEnabled}
               aria-label="Voz"
             >
               <MessageSquare size={20} color={voiceEnabled ? '#2563eb' : '#475569'} />
@@ -205,20 +218,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         {/* Question Banner */}
-        <div className="question-stage">
+        <div className="question-stage" aria-live="polite">
           {question.isReview && (
-            <div className="review-badge">🔄 ¡Práctica Inteligente! Esta vuelve para hacerte más fuerte</div>
+            <div className="review-badge">🔄 Repaso</div>
           )}
           <div key={question.id} className="question-banner pointer-auto">
             <div className="question-equation">
               {question.a} <span className="question-op">×</span> {question.b}{' '}
               <span className="question-op">=</span>{' '}
               <span className="question-qmark">
-                {inputMode === 'keyboard' && typedAnswer ? typedAnswer : '?'}
+                {feedback?.type === 'success' ? question.answer : typedAnswer || '?'}
               </span>
             </div>
           </div>
 
+          {guided && !feedback && !question.isReview && (
+            <button className="count-prompt pointer-auto" onClick={onOpenHint} disabled={isBusy}>
+              <span className="group-sample" aria-hidden="true">
+                {Array.from({ length: question.a }, (_, i) =>
+                  <span key={i} style={{ animationDelay: `${i * 65}ms` }}>
+                    {Array.from({ length: question.b }, (_, j) => <i key={j} />)}
+                  </span>
+                )}
+              </span>
+              {question.a} {question.a === 1 ? 'grupo' : 'grupos'} de {question.b} · Contar
+            </button>
+          )}
           {feedback && (
             <div className={`feedback-toast ${feedback.type}`}>{feedback.text}</div>
           )}
@@ -239,6 +264,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     className={`toy-btn choice-btn ${isAimed ? 'aimed' : ''}`}
                     style={{ borderColor: isAimed ? '#f59e0b' : theme.accentHex }}
                     disabled={isDisabled || isBusy}
+                    aria-label={String(val)}
                     onMouseEnter={() => !isDisabled && onHoverChoice(idx)}
                     onMouseLeave={() => onHoverChoice(null)}
                     onClick={() => onFireChoice(idx)}
@@ -249,7 +275,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 );
               })}
             </div>
-            <div
+            <div className="instructions"
               style={{
                 fontSize: '0.8rem',
                 fontWeight: 800,
@@ -260,13 +286,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 backdropFilter: 'blur(4px)',
               }}
             >
-              🎯 Toca un bloque 3D flotante o un botón (teclas 1-{question.choices.length}) para disparar
+              {flat ? 'Elige una respuesta' : 'Toca un objetivo o un botón'} · Teclas 1–{question.choices.length}
             </div>
           </>
         ) : (
           <div className="glass-panel keyboard-dock pointer-auto">
             <div className="keyboard-input-row">
-              <div className="answer-display">{typedAnswer || '...'}</div>
+              <div className="answer-display" aria-live="polite">{typedAnswer || '...'}</div>
               <button
                 className="toy-btn"
                 style={{

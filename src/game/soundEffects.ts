@@ -9,7 +9,7 @@ class SoundManager {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
-        this.ctx = new AudioCtx();
+        try { this.ctx = new AudioCtx(); } catch { return null; }
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
@@ -153,6 +153,12 @@ class SoundManager {
     });
   }
 
+  public localVoice(): SpeechSynthesisVoice | undefined {
+    return window.speechSynthesis?.getVoices().find(v =>
+      v.localService && v.lang.toLowerCase().startsWith('es')
+    );
+  }
+
   public speak(text: string): void {
     if (!this.voiceEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
       return;
@@ -163,14 +169,9 @@ class SoundManager {
       utterance.lang = 'es-ES';
       utterance.rate = 1.02;
       utterance.pitch = 1.12;
-      const voices = window.speechSynthesis.getVoices();
-      const spanishVoice =
-        voices.find((v) => v.lang.toLowerCase().startsWith('es-mx')) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('es-es')) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('es'));
-      if (spanishVoice) {
-        utterance.voice = spanishVoice;
-      }
+      const voice = this.localVoice();
+      if (!voice) return;
+      utterance.voice = voice;
       window.speechSynthesis.speak(utterance);
     } catch {
       // Ignore speech synthesis errors

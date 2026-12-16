@@ -20,13 +20,13 @@ export const MasteryMapModal: React.FC<MasteryMapModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 740 }} onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label="Mapa de tablas" className="modal-card" style={{ maxWidth: 740 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">
             <Award size={28} color="#eab308" />
             Mapa de Dominio de Tablas
           </h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Cerrar mapa">
+          <button autoFocus className="icon-btn" onClick={onClose} aria-label="Cerrar mapa">
             <X size={20} />
           </button>
         </div>

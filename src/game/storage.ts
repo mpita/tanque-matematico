@@ -1,4 +1,4 @@
-import { TankAccessoryId, ThemeId } from '../data/themes';
+import { TANK_ACCESSORIES, WORLD_THEMES, type TankAccessoryId, type ThemeId } from '../data/themes.ts';
 
 export interface FactProgress {
   attempts: number;
@@ -9,7 +9,6 @@ export interface FactProgress {
 }
 
 export interface PlayerProgress {
-  playerName: string;
   totalStars: number;
   bestStreak: number;
   totalCorrect: number;
@@ -30,7 +29,6 @@ export function getFactKey(a: number, b: number): string {
 
 export function getDefaultProgress(): PlayerProgress {
   return {
-    playerName: 'Piloto',
     totalStars: 0,
     bestStreak: 0,
     totalCorrect: 0,
@@ -47,13 +45,41 @@ export function getDefaultProgress(): PlayerProgress {
 export function loadProgress(): PlayerProgress {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return getDefaultProgress();
-    const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
-    return {
-      ...getDefaultProgress(),
-      ...parsed,
-      facts: parsed.facts ?? {},
-    };
+    const progress = getDefaultProgress();
+    if (!raw || raw.length > 32768) return progress;
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object') return progress;
+
+    const count = (n: unknown) =>
+      typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 1e9 ? n : 0;
+    progress.totalAttempts = count(data.totalAttempts);
+    progress.totalCorrect = Math.min(progress.totalAttempts, count(data.totalCorrect));
+    progress.totalStars = count(data.totalStars);
+    progress.bestStreak = Math.min(progress.totalCorrect, count(data.bestStreak));
+    progress.missionsCompleted = count(data.missionsCompleted);
+    progress.soundEnabled = data.soundEnabled !== false;
+    progress.voiceEnabled = data.voiceEnabled === true;
+    progress.selectedTheme = WORLD_THEMES.find(t => t.id === data.selectedTheme)?.id ?? 'bloques';
+    progress.selectedAccessory = TANK_ACCESSORIES.find(acc =>
+      acc.id === data.selectedAccessory && acc.requiredStars <= progress.totalStars
+    )?.id ?? 'none';
+
+    for (let a = 1; a <= 10; a++) {
+      for (let b = 1; b <= 10; b++) {
+        const key = getFactKey(a, b);
+        const fact = data.facts?.[key];
+        const attempts = count(fact?.attempts);
+        if (!attempts) continue;
+        const correct = Math.min(attempts, count(fact.correct));
+        progress.facts[key] = {
+          attempts, correct, streak: Math.min(correct, count(fact.streak)),
+          avgTimeMs: count(fact.avgTimeMs),
+          lastPracticed: Number.isSafeInteger(fact.lastPracticed) && fact.lastPracticed > 0
+            ? fact.lastPracticed : 0,
+        };
+      }
+    }
+    return progress;
   } catch {
     return getDefaultProgress();
   }
@@ -73,7 +99,8 @@ export function recordFactAttempt(
   b: number,
   isCorrect: boolean,
   responseTimeMs: number,
-  currentStreak: number
+  currentStreak: number,
+  assisted = false
 ): PlayerProgress {
   const key = getFactKey(a, b);
   const existing: FactProgress = progress.facts[key] ?? {
@@ -86,7 +113,7 @@ export function recordFactAttempt(
 
   const newAttempts = existing.attempts + 1;
   const newCorrect = existing.correct + (isCorrect ? 1 : 0);
-  const newStreak = isCorrect ? existing.streak + 1 : 0;
+  const newStreak = isCorrect && !assisted ? existing.streak + 1 : 0;
   const newAvgTime =
     existing.attempts === 0
       ? responseTimeMs
@@ -111,7 +138,6 @@ export function recordFactAttempt(
     facts: updatedFacts,
   };
 
-  saveProgress(next);
   return next;
 }
 
